@@ -1,0 +1,255 @@
+---
+title: "Untitled"
+output: html_document
+date: "2025-05-02"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r data i fält}
+library(MASS)
+library(tidyverse)
+library(readxl)
+library(ggplot2)
+library(formattable)
+library(janitor)
+library(rpart)
+library(rpart.plot)
+library(party)
+library(partykit)
+library(caret)
+library(gbm)
+library(imbalance)
+library(car)
+library(glmmTMB)
+library(writexl)
+
+```
+
+
+```{r data i fält}
+#Johans datafil 
+data_inläs <- read_excel("Remiil_grasmarker_2015-2020_rensad_kort_JK_fukt_o_trad+new_JBB_overlay+Ahlgren_score.xlsx") 
+
+# Konvertera aktuella variabler till faktor.
+data_inläs$Markslag_grupp_falt <- as.factor(data_inläs$Markslag_grupp_falt)
+data_inläs$Havd_summa <- as.factor(data_inläs$Havd_summa)
+data_inläs$Naturtyp<- as.factor(data_inläs$Naturtyp)
+data_inläs$Jordartsklass<- as.factor(data_inläs$Jordartsklass)
+data_inläs$Markslag_grupp_falt<- as.factor(data_inläs$Markslag_grupp_falt)
+#data_inläs$Markklass_miljostod<- as.factor(data_inläs$Markklass_miljostod)
+data_inläs$TUVA_AoB_Markslag<- as.factor(data_inläs$TUVA_AoB_Markslag)
+data_inläs$Region <- as.factor(data_inläs$Region)
+data_inläs$`Score (field)` <- as.factor(data_inläs$`Score (field)`)
+data_inläs$`Score (LPIS)` <- as.factor(data_inläs$`Score (LPIS)`)
+data_inläs$Odlingsgrupp <- as.factor(data_inläs$Odlingsgrupp)
+data_inläs$AGOSLAG <- as.factor(data_inläs$AGOSLAG)
+
+#ändra NA i TreeCover till 0 (m)
+data_inläs$TreeCover[is.na(data_inläs$TreeCover)] <- 0
+
+
+#Konvertera numeriska variabler
+data_inläs$Moisture <- as.numeric(data_inläs$Moisture)
+data_inläs$TreeCover<- as.numeric(data_inläs$TreeCover)
+
+# Slå ihop Sten med grus. 
+# Sätt Tuva: Bete eller Äng = 1 annars 0
+# Ny variabel `N2000-omrade` som indikerar om ytan är i N2000-område och/eller Naturreservat
+data_inläs <- data_inläs %>%
+  mutate(Jordartsklass = case_when(
+    Jordartsklass == "Sten" ~ "Grus",
+    TRUE ~ Jordartsklass
+  ))%>%
+  mutate(TUVA_AoB_Markslag = case_when(
+    TUVA_AoB_Markslag %in% c("Bete","Äng") ~ as.factor(1),
+    TRUE ~ as.factor(0)
+  ))%>%
+  mutate(Nomrade = case_when(
+    `N2000-omrade` == 1 | Naturreservat == 1 ~ as.factor(1),
+    TRUE ~ as.factor(0)
+  ))
+
+```
+
+
+
+```{r data/modell för i fält}
+
+# Filtrera enligt Johans urval
+vector_markslag_grupp_falt <-c("Betesmark", "Kultiverad_betesmark", "Aker_vall") 
+vector_havd_summa <- c('Far', 'Notkreatur', 'Hastar', 'Andra_djur', 'Slatter' )
+data <- data_inläs%>%
+  filter(Markslag_grupp_falt %in% vector_markslag_grupp_falt)%>%
+  filter(Havd_summa %in% vector_havd_summa)
+
+# Johans översättningar till engelska
+data <- data %>%
+  mutate(
+      Field_land_class = case_when(
+      Markslag_grupp_falt == 'Betesmark' ~ 'Semi-natural grassland',
+      Markslag_grupp_falt == 'Kultiverad_betesmark' ~ 'Improved permanent grassland',
+      Markslag_grupp_falt == 'Aker_vall' ~ 'Arable',
+      TRUE ~ 'Other' # finns inga "other" i data nu
+    )
+  )
+```
+
+
+
+```{r}
+data1<- data%>%mutate(`Soil type`=case_when(Jordartsklass=="Sten"|Jordartsklass=="Berg"|Jordartsklass=="Grus"~"Rock/Stone/Gravel",
+                                  Jordartsklass=="Sand"|Jordartsklass=="Morän"|Jordartsklass=="Lera"|Jordartsklass=="Silt"~"Sand/Moraine/Silt/Clay",
+                                  Jordartsklass=="Torv"|Jordartsklass=="Gyttja"|Jordartsklass=="Vatten"~"Peat/Gyttja/Water"),
+                      `Soil moisture`=case_when(Moisture<= 40~"dry", 
+                                              Moisture>40 & Moisture <= 110~"mesic",
+                                              Moisture>110 & Moisture <= 180~"mesic to moist",
+                                              Moisture>180~"moist to wet"),
+                      `Tree cover`=case_when(TreeCover<5 ~"low",
+                                                 TreeCover>=5 & TreeCover <=60~"medium",
+                                                 TRUE~"high"),
+                      Management=case_when(Havd_summa=="Far"~"Sheep and other animals",
+                                           Havd_summa=="Andra_djur"~"Sheep and other animals",
+                                           Havd_summa=="Hastar"~"Horses",
+                                           Havd_summa=="Notkreatur"~"Cattle",
+                                           Havd_summa=="Slatter"~"Mowing",
+                                           TRUE~Havd_summa),
+                      Region=case_when(Region=="OlandGotland"~ "Öland and Gotland",
+                                      TRUE~"Mainland"))%>%filter(FixedGID !="82DF44F3-9AF7-484C-923A-1E574CE7BCDA")
+
+data1$`Tree cover`<-as.factor(data1$`Tree cover`)
+data1$`Soil moisture`<-as.factor(data1$`Soil moisture`)
+data1$`Soil type`<-as.factor(data1$`Soil type`)
+data1$Management<-as.factor(data1$Management)
+data1$Region<-as.factor(data1$Region)
+data1$`Field land class`<-as.factor(data1$Field_land_class)
+
+
+data_utanOG<-data1%>%filter(Region!="Öland and Gotland")
+data_OG<- data1%>%filter(Region=="Öland and Gotland")
+```
+
+```{r}
+# Modell och plot för Sveriges fastland
+
+# Party och partykit genererar för data_OG OLIKA träd. Eftersom partykit är den nyare och uppdaterade versionen tycker jag vi bör använda den.  
+
+###
+data_utanOG<-data_utanOG%>%filter(Artantal_totalt !=0)
+
+
+# ändrar namn på alla faktorer för att passa plotten
+levels(data_utanOG$`Field land class`) <- gsub(" ", "\n",levels(data_utanOG$`Field land class`))
+levels(data_utanOG$Management) <- gsub("and ", "and\n",levels(data_utanOG$Management))
+levels(data_utanOG$Management) <- gsub("Horses", "Horses\n",levels(data_utanOG$Management))
+levels(data_utanOG$`Soil type`) <- gsub("/", "\n",levels(data_utanOG$`Soil type`))
+levels(data_utanOG$`Soil moisture`) <- gsub("mesic to", "mesic to\n",levels(data_utanOG$`Soil moisture`))
+levels(data_utanOG$`Soil moisture`) <- gsub("to wet", "to\nwet",levels(data_utanOG$`Soil moisture`))
+levels(data_utanOG$`Tree cover`) <- gsub(" ", "\n",levels(data_utanOG$`Tree cover`))
+
+# bestäm vilken nivå p-värdet behöver vara för att göra en delning i trädet. pvärde = 1- mincriterion
+control=partykit::ctree_control(mincriterion = 0.6)
+
+# anpassar modellen
+model <- partykit::ctree(Artantal_totalt~`Field land class`+Management+ `Soil type`+ `Soil moisture`+ `Tree cover`, ytrafo=list(log), control=control, data=data_utanOG)
+ plot(model, inner_panel = partykit::node_inner(model, abbreviate = FALSE, id = FALSE)) 
+
+# placerar ut alla datapunkter i modellens för punkten "predicerade" änd-nod.
+data_utanOG$pred <- predict(model, type="node")
+
+# gör dataframe med änd-nodernas värden (leaf-värde), kvantiler, median och medel
+CIleaf <- aggregate(data_utanOG$Artantal_totalt,
+                    by=list(leaf=data_utanOG$pred),
+                    quantile,
+                    prob=c(0.025, 0.25, 0.5,0.75, 0.975))
+CIleaf1 <- aggregate(data_utanOG$Artantal_totalt,
+                    by=list(leaf=data_utanOG$pred),
+                    mean)%>%
+            rename(mean = x)
+CIleaf2 <- aggregate(data_utanOG$Artantal_totalt,
+                    by=list(leaf=data_utanOG$pred),
+                    median)%>%
+            rename(median = x)
+CIleaf_comb <- CIleaf%>%
+  right_join(CIleaf1, by = "leaf")%>%
+  right_join(CIleaf2, by = "leaf")
+
+# boxplottar
+plot(as.factor(CIleaf_comb$leaf), CIleaf[, 2],
+     ylab="Artantal", xlab="Regression tree leaf")
+legend("topright",
+       c(" 0.975 quantile", " 0.75 quantile", " mean", # Tror det är medianen som presenteras här
+         " 0.25 quantile", " 0.025 quantile"),
+       pch=c("-", "_", "_", "_", "-"),
+       pt.lwd=0.5, pt.cex=c(1, 1, 2, 1, 1), xjust=1)
+
+
+# write excel to Lindsay
+
+# Save a dataframe to Excel
+#write_xlsx(CIleaf_comb, "partykit_tabell_utanOG_p0.2.xlsx")
+
+```
+
+```{r}
+# Modell och plot för Öland och Gotland
+
+###
+
+data_OG<-data_OG%>%filter(Artantal_totalt !=0)
+
+# ändrar namn på alla faktorer för att passa plotten
+levels(data_OG$`Field land class`) <- gsub(" ", "\n",levels(data_OG$`Field land class`))
+levels(data_OG$Management) <- gsub("and ", "and\n",levels(data_OG$Management))
+levels(data_OG$Management) <- gsub("Horses", "Horses\n",levels(data_OG$Management))
+levels(data_OG$`Soil type`) <- gsub("/", " ",levels(data_OG$`Soil type`))
+levels(data_OG$`Soil type`) <- gsub("Water", "Water\n",levels(data_OG$`Soil type`))
+levels(data_OG$`Soil moisture`) <- gsub(" ", "\n",levels(data_OG$`Soil moisture`))
+levels(data_OG$`Tree cover`) <- gsub(" ", "\n",levels(data_OG$`Tree cover`))
+
+control=partykit::ctree_control(mincriterion = 0.6)
+ 
+model_OG <- partykit::ctree(Artantal_totalt~`Field land class`+Management+ `Soil type`+  `Tree cover`, ytrafo=list(log), control=control, data=data_OG)
+ plot(model_OG, inner_panel = partykit::node_inner(model_OG, abbreviate = FALSE, id = FALSE)) 
+ 
+
+ 
+data_OG$pred <- predict(model_OG, type="node")
+CIleaf_OG <- aggregate(data_OG$Artantal_totalt,
+                    by=list(leaf=data_OG$pred),
+                    quantile,
+                    prob=c(0.025, 0.25, 0.5,0.75, 0.975))
+CIleaf_OG1 <- aggregate(data_OG$Artantal_totalt,
+                    by=list(leaf=data_OG$pred),
+                    mean)%>%
+            rename(mean = x)
+CIleaf_OG2 <- aggregate(data_OG$Artantal_totalt,
+                    by=list(leaf=data_OG$pred),
+                    median)%>%
+            rename(median = x)
+CIleaf_comb_OG <- CIleaf_OG%>%
+  right_join(CIleaf_OG1, by = "leaf")%>%
+  right_join(CIleaf_OG2, by = "leaf")
+CIleaf_OG
+
+plot(as.factor(CIleaf_OG$leaf), CIleaf_OG[, 2],
+     ylab="Artantal", xlab="Regression tree leaf")
+legend("topright",
+       c(" 0.975 quantile", " 0.75 quantile", " mean", 
+         " 0.25 quantile", " 0.025 quantile"),
+       pch=c("-", "_", "_", "_", "-"),
+       pt.lwd=0.5, pt.cex=c(1, 1, 2, 1, 1), xjust=1)
+
+
+# Save a dataframe to Excel
+#write_xlsx(CIleaf_comb_OG, "partykit_tabell_OG_p0.2.xlsx")
+
+
+```
+
+
+
+
+
